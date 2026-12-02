@@ -305,6 +305,7 @@ export interface ArtifactReader {
     | "bflt"
     | "esp-flash-image"
     | "fit"
+    | "windows-prefetch"
     | "swf"
     | "qualcomm-mbn"
     | "apple-img4"
