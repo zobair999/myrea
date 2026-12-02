@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createVerifierCommands } from "./lib/verify-commands.mjs";
 // The pinned Node toolchain strips types from these dependency-free owners;
 // this preflight therefore uses runtime facts without needing npm ci or a build.
 import { GHIDRA_BRIDGE_SOURCES } from "../src/ghidra/GhidraBridgeSources.ts";
@@ -131,6 +132,12 @@ const scratch = scratchFixture.path;
 await withVerifierFixture(scratchFixture, async () => {
   // An argument file keeps the jar class path below Windows' command length.
   const argumentFile = join(scratch, "javac.args");
+  const verifiedSdk = args[0] === "--verified-sdk";
+  const classpathSeparator = process.platform === "win32" ? ";" : ":";
+  const sdkClasspath = jars.join(classpathSeparator);
+  const classes = join(scratch, "classes");
+  const quoteArg = (s) =>
+    `"${s.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
   await writeFile(
     argumentFile,
     [
@@ -142,10 +149,13 @@ await withVerifierFixture(scratchFixture, async () => {
       "-Xlint:deprecation,removal",
       "-Werror",
       "-cp",
-      jars.join(process.platform === "win32" ? ";" : ":"),
+      sdkClasspath,
       "-d",
-      join(scratch, "classes"),
+      classes,
       ...sources,
+      ...(verifiedSdk
+        ? ["tests/conformance/ghidra/StrippedElfEntryProbe.java"]
+        : []),
     ]
       .map((s) => `"${s.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`)
       .join("\n"),
@@ -159,6 +169,35 @@ await withVerifierFixture(scratchFixture, async () => {
     );
     process.exitCode = 1;
   } else {
+    if (verifiedSdk) {
+      const java = process.env.JAVA_HOME
+        ? join(process.env.JAVA_HOME, "bin", "java")
+        : "java";
+      const runtimeArguments = join(scratch, "java.args");
+      await writeFile(
+        runtimeArguments,
+        [
+          "-cp",
+          classes + classpathSeparator + sdkClasspath,
+          "StrippedElfEntryProbe",
+        ]
+          .map(quoteArg)
+          .join("\n"),
+      );
+      const commands = await createVerifierCommands();
+      scratchFixture.releaseAfter(() => commands.close());
+      try {
+        await commands.exec(java, [`@${runtimeArguments}`], {
+          cwd: root,
+          timeout: 300_000,
+          maxBuffer: 16 * 1024 * 1024,
+        });
+      } catch (cause) {
+        process.stderr.write(`ELF entry probe failed: ${String(cause)}\n`);
+        process.exitCode = 1;
+        return;
+      }
+    }
     console.log(
       JSON.stringify({
         ghidra_version: version,
