@@ -354,7 +354,6 @@ describe("per-call parameter budgets", () => {
   });
   const refusal = (
     limit: AnalysisParameterLimit,
-    remediationAction?: string,
   ): AnalysisResourceConstraintError =>
     new AnalysisResourceConstraintError(
       "inspect_elf_notes",
@@ -364,7 +363,6 @@ describe("per-call parameter budgets", () => {
       {
         retryable: false,
         limit,
-        ...(remediationAction === undefined ? {} : { remediationAction }),
       },
     );
 
@@ -419,12 +417,12 @@ describe("per-call parameter budgets", () => {
       expect(action).not.toContain("Pass a larger");
   });
 
-  it("keeps a producer's authored recovery beside the typed refusal", () => {
-    const projected = projectAnalysisError(
-      refusal(parameterLimit(1024), "Producer recovery."),
-    );
+  it("derives typed refusal guidance without contradicting producer text", () => {
+    const projected = projectAnalysisError(refusal(parameterLimit(1024)));
 
-    expect(projected.remediation.action).toBe("Producer recovery.");
+    expect(projected.remediation.action).toContain(
+      "inspect_elf_notes reached its max_file_bytes budget of 1024 bytes.",
+    );
     expect(projected.details?.refusal).toMatchObject({
       kind: "adjustable_budget",
       control: "max_file_bytes",
