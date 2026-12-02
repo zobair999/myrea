@@ -1,4 +1,5 @@
 import { hasEvtxHeader } from "./evtxArchiveFormat.js";
+import { readEvtxEventXml } from "./eventXml.js";
 import { BinaryReader } from "../binaryContainer.js";
 import { sha256Hex } from "../../kernel/sha256Hex.js";
 import { ok, type Result } from "../result.js";
@@ -33,6 +34,8 @@ interface DecodeState {
   readonly maxRecords: number;
   /** Records walked so far across the whole file, listed or not. */
   records: number;
+  /** Listed records whose embedded XML reached the node projection ceiling. */
+  nodeLimitRefused: number;
   diagnosticsSuppressed: boolean;
 }
 
@@ -118,6 +121,10 @@ interface ChunkInventory {
   readonly checksum: "matched" | "mismatched";
   /** True when a damaged record ended the walk before the chunk's last one. */
   readonly damaged: boolean;
+  /** Listed events in this chunk whose embedded XML could not be decoded. */
+  readonly withoutXml: number;
+  /** Listed events in this chunk whose XML reached the node projection ceiling. */
+  readonly nodeLimitRefused: number;
 }
 
 /**
@@ -138,6 +145,8 @@ const readChunk = (
   let lastTs: number | null = null;
   let events = 0;
   let damaged = false;
+  let withoutXml = 0;
+  let nodeLimitRefused = 0;
   const startOrdinal = state.records;
   let lastCursor = 0;
   // 0x30 is the chunk's free-space offset: bytes from there to the end are
@@ -214,15 +223,32 @@ const readChunk = (
       damaged = true;
       break;
     }
-    const recordOrdinal = startOrdinal + events;
     const recordId = readRecordId(reading, cursor + 8);
+    const recordOrdinal = startOrdinal + events;
     // Every record is walked so chunk facts and the total cover the whole
-    // file, but only the selected page is materialised.
+    // file; only the selected page materialises its events. A record skipped
+    // by the page still counts toward `events`, so chunk endpoints and the
+    // total describe the file, not the window.
     if (
       recordOrdinal >= state.offset &&
       state.events.length < state.maxRecords
     ) {
       const written = timestamp(chunk, cursor + 16);
+      // The record's payload follows its 24-byte header; the 4-byte size
+      // trailer is not part of the XML. A record can also declare more bytes
+      // than the chunk holds, in which case only the bytes that are there are
+      // read.
+      const xmlStart = cursor + RECORD_HEADER_BYTES;
+      const xmlEnd = Math.min(cursor + size - 4, chunk.length);
+      const xml =
+        xmlEnd <= xmlStart
+          ? { ok: false as const, problem: "empty" as const }
+          : readEvtxEventXml(chunk.subarray(xmlStart, xmlEnd));
+      if (!xml.ok) withoutXml += 1;
+      const fields = xml.ok ? xml.value : EMPTY_XML;
+      const problem = xml.ok ? null : xml.problem;
+      if (problem !== null && typeof problem === "object")
+        nodeLimitRefused += 1;
       state.events.push({
         event_id: digest(
           "evtx_event",
@@ -234,10 +260,37 @@ const readChunk = (
         chunk_number: chunkNumber,
         chunk_offset: cursor,
         event_record_id: recordId,
-        /** Header time; the XML `SystemTime` is not decoded in this step. */
+        /** Header time; the XML's own `TimeCreated` is reported separately. */
         header_timestamp_ms: written.milliseconds,
         header_timestamp: written.iso,
         record_bytes: size,
+        channel: fields.channel,
+        provider_name: fields.provider_name,
+        provider_guid: fields.provider_guid,
+        xml_event_id: fields.event_id,
+        version: fields.version,
+        level: fields.level,
+        task: fields.task,
+        opcode: fields.opcode,
+        keywords: fields.keywords,
+        event_timestamp: fields.timestamp,
+        computer: fields.computer,
+        xml_record_id: fields.record_id,
+        activity_id: fields.activity_id,
+        related_activity_id: fields.related_activity_id,
+        process_id: fields.process_id,
+        thread_id: fields.thread_id,
+        user_id: fields.user_id,
+        user_data_element: fields.user_data_element,
+        data: [...fields.data],
+        xml_problem:
+          problem !== null && typeof problem === "object"
+            ? problem.kind
+            : problem,
+        xml_node_limit:
+          problem !== null && typeof problem === "object"
+            ? { maximum: problem.maximum, required: problem.required }
+            : null,
       });
     }
     // The endpoints describe the first and last RECORD, not the first and last
@@ -265,22 +318,58 @@ const readChunk = (
     last_timestamp_ms: lastTs,
     checksum: chunkChecksumMatches(chunk, reading) ? "matched" : "mismatched",
     damaged,
+    withoutXml,
+    nodeLimitRefused,
   };
 };
 
-const coverage = (complete: boolean): EvtxArchive["source_coverage"] => ({
+/** Every XML-derived field a record carries when its document could not be read. */
+const EMPTY_XML = {
+  channel: null,
+  provider_name: null,
+  provider_guid: null,
+  event_id: null,
+  version: null,
+  level: null,
+  task: null,
+  opcode: null,
+  keywords: null,
+  timestamp: null,
+  computer: null,
+  record_id: null,
+  activity_id: null,
+  related_activity_id: null,
+  process_id: null,
+  thread_id: null,
+  user_id: null,
+  user_data_element: null,
+  data: [],
+} as const;
+
+const coverage = (
+  complete: boolean,
+  withoutXml: number,
+  nodeLimitRefused: number,
+  hasPayloadValues: boolean,
+): EvtxArchive["source_coverage"] => ({
   scope: "record-headers",
   status: complete ? "complete-within-scope" : "partial",
-  event_xml: "not-decoded",
-  typed_payload_values: "not-decoded",
+  event_xml: withoutXml === 0 ? "decoded" : "partial",
+  typed_payload_values: hasPayloadValues ? "decoded" : "not-decoded",
   templates: "not-resolved",
   record_checksums: "not-verified",
   network: "not-contacted",
+  xml_projection_limit:
+    nodeLimitRefused === 0
+      ? "not-reached"
+      : nodeLimitRefused === withoutXml
+        ? "refused-every-undecoded-record"
+        : "refused-some-records",
 });
 
 const LIMITATIONS = [
-  "Record headers and chunk structure are inventoried; embedded event XML is not decoded in this step.",
-  "Channel, provider, event ID, level and EventData values live in the XML and are therefore absent here.",
+  "Record headers and embedded event XML are read; event templates are not resolved.",
+  "UserData contents and binary event payloads are not decoded.",
   "Only the chunk header checksum is evaluated; per-record integrity and template resolution are not verified.",
 ];
 
@@ -317,9 +406,10 @@ const emptyArchive = (
   summary: {
     chunks: 0,
     events: 0,
+    events_without_xml: 0,
     diagnostics: state.diagnostics.length,
   },
-  source_coverage: coverage(false),
+  source_coverage: coverage(false, 0, 0, false),
   limitations: LIMITATIONS,
 });
 
@@ -341,6 +431,7 @@ export const parseEvtxArchive = (
     offset: options.offset,
     maxRecords: options.maxRecords,
     records: 0,
+    nodeLimitRefused: 0,
     diagnosticsSuppressed: false,
   };
   if (!hasEvtxHeader(bytes)) {
@@ -415,6 +506,8 @@ export const parseEvtxArchive = (
       "The final chunk is incomplete and was not inventoried.",
     );
   const chunks: EvtxArchive["chunks"] = [];
+  let withoutXml = 0;
+  let nodeLimitRefused = 0;
   for (let index = 0; index < chunkCount; index += 1) {
     if (unusedSlots.has(index)) continue;
     const chunk = slot(index);
@@ -433,6 +526,8 @@ export const parseEvtxArchive = (
     const statedFirstRecordId = readRecordId(reader(chunk), 0x18);
     const statedLastRecordId = readRecordId(reader(chunk), 0x20);
     const inventory = readChunk(chunk, index, index, state);
+    withoutXml += inventory.withoutXml;
+    nodeLimitRefused += inventory.nodeLimitRefused;
     if (
       inventory.first_event_record_id !== null &&
       statedFirstRecordId !== inventory.first_event_record_id
@@ -527,9 +622,17 @@ export const parseEvtxArchive = (
     summary: {
       chunks: chunks.length,
       events: state.events.length,
+      events_without_xml: withoutXml,
       diagnostics: state.diagnostics.length,
     },
-    source_coverage: coverage(complete),
+    source_coverage: coverage(
+      complete,
+      withoutXml,
+      nodeLimitRefused,
+      state.events.some((event) =>
+        event.data?.some((entry) => entry.value !== null),
+      ),
+    ),
     limitations: LIMITATIONS,
   });
 };
