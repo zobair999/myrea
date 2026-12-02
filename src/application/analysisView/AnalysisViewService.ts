@@ -39,7 +39,10 @@ import {
   type AnalysisViewRequest,
   type InspectAnalysisViewInput,
 } from "../../domain/analysisView/analysisViewRequest.js";
-import { prepareAnalysisViewProjection } from "../../domain/analysisView/analysisView.js";
+import {
+  prepareAnalysisViewProjection,
+  sealAnalysisView,
+} from "../../domain/analysisView/analysisView.js";
 import { formatRecordPageSource } from "../../domain/analysisView/artifactInventoryView.js";
 import type { AnalysisViewParent } from "../../domain/analysisView/analysisViewParent.js";
 import { readFormatRecordHeaderPage } from "../../artifacts/formatRecordHeaderPage.js";
@@ -373,9 +376,11 @@ const projectResolvedAnalysisView = (
   {
     selectedTarget,
     formatRecordPage,
+    compactSummaryLimitations = false,
   }: {
     readonly selectedTarget?: EvidenceSubjectTarget | undefined;
     readonly formatRecordPage?: AnalysisViewParent["formatRecordPage"];
+    readonly compactSummaryLimitations?: boolean;
   } = {},
 ): Result<Evidence, AnalysisError> => {
   const presentation =
@@ -394,7 +399,22 @@ const projectResolvedAnalysisView = (
       projected.value.artifact?.sha256,
     );
     if (!identity.ok) return identity;
-    return ok(createAnalysisViewEvidence(input, presentation, projected.value));
+    const result = projected.value;
+    if (
+      compactSummaryLimitations &&
+      result.kind === "summary" &&
+      result.limitations.length > 0
+    ) {
+      const { view_digest: _previousDigest, ...unsigned } = result;
+      const compact = sealAnalysisView({
+        ...unsigned,
+        limitations: [
+          "See the retained parent Evidence for complete limitations.",
+        ],
+      });
+      return ok(createAnalysisViewEvidence(input, presentation, compact));
+    }
+    return ok(createAnalysisViewEvidence(input, presentation, result));
   };
   return input.view.kind === "evidence-json" && input.view.limit === undefined
     ? evidenceJsonPageWithin(budgetBytes, project)
@@ -460,6 +480,7 @@ const analysisViewParentOf = (
  */
 export const summarizeOverBudgetEvidence = (
   evidence: Evidence,
+  compactSummaryLimitations = false,
 ): Result<Evidence, AnalysisError> => {
   const view = { kind: "summary" } as const;
   const source = {
@@ -471,7 +492,10 @@ export const summarizeOverBudgetEvidence = (
     prepareAnalysisViewProjection(view),
     evidence,
     viewBudgetBytes(undefined),
-    { selectedTarget: evidenceSubjectTarget(evidence.subject) },
+    {
+      selectedTarget: evidenceSubjectTarget(evidence.subject),
+      compactSummaryLimitations,
+    },
   );
 };
 
