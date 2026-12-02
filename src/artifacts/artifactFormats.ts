@@ -630,6 +630,7 @@ const NON_ZIP_FORMATS = {
   evtx: described("evtx", plain),
   sqlite: described("sqlite", plain),
   "windows-shortcut": described("windows-shortcut", plain),
+  "perf-data": described("perf-data", plain),
   "python-pyc": described("python-pyc", plain),
   devicetree: described("devicetree", plain),
   "esp-nvs": described("esp-nvs", plain),

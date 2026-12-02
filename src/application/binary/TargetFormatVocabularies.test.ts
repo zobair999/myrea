@@ -178,6 +178,7 @@ const TARGETS: TargetFixtures = {
   evtx: { ...artifact, format: "evtx" },
   sqlite: { ...artifact, format: "sqlite" },
   "windows-shortcut": { ...artifact, format: "windows-shortcut" },
+  "perf-data": { ...artifact, format: "perf-data" },
   "python-pyc": { ...artifact, format: "python-pyc" },
   devicetree: { ...artifact, format: "devicetree" },
   "esp-nvs": { ...artifact, format: "esp-nvs" },

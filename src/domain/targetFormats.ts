@@ -69,6 +69,7 @@ export const BINARY_TARGET_FORMAT_KINDS = {
   evtx: "artifact",
   sqlite: "artifact",
   "windows-shortcut": "artifact",
+  "perf-data": "artifact",
   "python-pyc": "artifact",
   devicetree: "artifact",
   "esp-nvs": "artifact",
