@@ -1,3 +1,5 @@
+import { accessSync, constants, realpathSync } from "node:fs";
+import { basename, delimiter, isAbsolute } from "node:path";
 import { HOST_PLATFORM } from "../platform/HostPlatform.js";
 import {
   accessSync,
@@ -93,6 +95,36 @@ export const withoutPackageRunnerIdentity = (
     ),
   );
 
+const resolveRuntimeExecutable = (
+  runtime: JavaScriptRuntime["id"],
+  currentExecPath: string,
+  environment: Readonly<NodeJS.ProcessEnv>,
+  platform: NodeJS.Platform,
+): string => {
+  if (runtime === javaScriptRuntime(process.versions).id) {
+    return currentExecPath;
+  }
+  const pathVariable =
+    platform === "win32"
+      ? environment.PATH ?? environment.Path ?? ""
+      : environment.PATH ?? "";
+  const candidateNames =
+    platform === "win32"
+      ? [`${runtime}.exe`, `${runtime}.cmd`, runtime]
+      : [runtime];
+  for (const directory of pathVariable.split(delimiter)) {
+    if (!directory) continue;
+    for (const candidate of candidateNames) {
+      const fullPath = absoluteCallerPath(`${directory}/${candidate}`);
+      try {
+        accessSync(fullPath, constants.X_OK);
+        return fullPath;
+      } catch {
+        // Continue searching PATH.
+      }
+    }
+  }
+  return runtime;
 /** A supported managed shim owns both the script and interpreter. */
 export const managedClientLauncher = (
   entrypoint: string | undefined,
@@ -154,6 +186,7 @@ export const currentClientRegistrationCommand = (
     readonly platform?: NodeJS.Platform;
     readonly entrypointPath?: string | undefined;
     readonly environment?: Readonly<NodeJS.ProcessEnv>;
+    readonly runtime?: "node" | "bun" | undefined;
   } = {},
 ): readonly string[] => {
   // The registration names this process's runtime, so it defaults to this host.
@@ -163,6 +196,24 @@ export const currentClientRegistrationCommand = (
     ? selection.entrypointPath
     : CURRENT_ENTRYPOINT_PATH;
   if (entrypointPath === undefined || entrypointPath.length === 0) return [];
+  const currentRuntime = javaScriptRuntime(process.versions).id;
+  const targetRuntime = selection.runtime ?? currentRuntime;
+  const executable = resolveRuntimeExecutable(
+    targetRuntime,
+    process.execPath,
+    environment,
+    platform,
+  );
+  return [
+    registrationRuntimePath(
+      executable,
+      targetRuntime,
+      environment,
+      platform,
+    ),
+    registrationEntrypointPath(entrypointPath, environment, platform),
+    "mcp",
+  ];
   const managed = managedClientLauncher(entrypointPath, environment, platform);
   if (managed !== undefined) return aubeShimRegistration(managed);
   const runtime = registrationRuntimePath(
@@ -803,6 +854,14 @@ export const classifyClientRegistrationCommand = (
   inspectClientRegistrationCommand(command, currentCommandPath, lookup)
     .identity;
 
+const isJavaScriptRuntimeExecutable = (interpreter: string): boolean => {
+  const binary = basename(interpreter).toLowerCase();
+  return (
+    binary === "node" ||
+    binary === "node.exe" ||
+    binary === "bun" ||
+    binary === "bun.exe"
+  );
 /** A saved wrapper around an Aube shim, with its fallback runtime. */
 const inspectManagedShimCommand = (
   managed: NonNullable<ReturnType<typeof registeredAubeShim>>,
@@ -836,6 +895,10 @@ const inspectDirectRegistrationCommand = (
 ): ClientRegistrationCommandFacts => {
   const currentPathAvailable =
     currentCommandPath !== undefined && currentCommandPath.length > 0;
+  if (
+    command.length === 3 &&
+    (command[2] === "mcp" || command[2] === "--mcp")
+  ) {
   const managed = registeredAubeShim(command);
   if (managed !== undefined)
     return inspectManagedShimCommand(managed, currentCommandPath);
@@ -864,6 +927,10 @@ const inspectDirectRegistrationCommand = (
       interpreter,
       process.execPath,
     );
+    if (
+      interpreterIdentity !== "owned" &&
+      !isJavaScriptRuntimeExecutable(interpreter)
+    )
     if (interpreterIdentity !== "owned") {
       if (!currentPathAvailable)
         return {
@@ -917,7 +984,10 @@ const inspectDirectRegistrationCommand = (
       package: undefined,
     };
   }
-  if (command.length === 2 && command[1] === "mcp") {
+  if (
+    command.length === 2 &&
+    (command[1] === "mcp" || command[1] === "--mcp")
+  ) {
     const executable = command[0] ?? "";
     if (executable === PRODUCT_IDENTITY.cliBinary) {
       if (lookup.unresolvedPath === true)
