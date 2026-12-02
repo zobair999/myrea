@@ -54,8 +54,11 @@ import {
 } from "./exportTree.js";
 import {
   bodyRecord,
+  establishedPseudocodeFields,
   functionFileText,
+  pseudocodeExportFacts,
   type FunctionBody,
+  type PseudocodeExportFacts,
 } from "./functionFile.js";
 import {
   selectProcedures,
@@ -493,6 +496,7 @@ type AttemptOutcome =
       readonly providerSource: NonNullable<
         DecompileDirectoryFunctionRecord["provider_source"]
       >;
+      readonly facts: PseudocodeExportFacts;
     }
   /** The export ends here, after everything before it is committed. */
   | { readonly kind: "stopped"; readonly error: AnalysisError };
@@ -772,6 +776,7 @@ const settle = async (
           relativePath: outcome.relativePath,
           limitations: outcome.caveats,
           providerSource: outcome.providerSource,
+          ...establishedPseudocodeFields(outcome.facts),
         }),
       );
       failureCode = reason.code;
@@ -792,6 +797,7 @@ const settle = async (
         ...(outcome.caveats.length === 0
           ? {}
           : { limitations: [...outcome.caveats] }),
+        ...establishedPseudocodeFields(outcome.facts),
       });
       state.written += committed.status === "written" ? 1 : 0;
       state.skipped += committed.status === "matched" ? 1 : 0;
@@ -1100,11 +1106,13 @@ const observeOne = async (input: {
       original.sourceDescriptor === undefined
         ? { status: "unknown", reason: "source_not_available" }
         : { status: "reported", source: original.sourceDescriptor };
+    const originalFacts = pseudocodeExportFacts(original);
     input.retainSuperseded(
       failureRecord(input.procedure, body.fact, pseudocodeFailure(null), {
         limitations: [...new Set([...infoCaveats, ...original.limitations])],
         providerSource: originalSource,
         pseudocodeAbsence: original.pseudocodeAbsence,
+        ...establishedPseudocodeFields(originalFacts),
       }),
     );
     superseded = true;
@@ -1158,6 +1166,7 @@ const observeOne = async (input: {
     decompiled.value.sourceDescriptor === undefined
       ? { status: "unknown", reason: "source_not_available" }
       : { status: "reported", source: decompiled.value.sourceDescriptor };
+  const facts = pseudocodeExportFacts(decompiled.value);
   const pseudocode = decompiled.value.result;
   if (typeof pseudocode !== "string" || pseudocode.length === 0) {
     const reason =
@@ -1178,6 +1187,7 @@ const observeOne = async (input: {
         ...(decompiled.value.pseudocodeAbsence === undefined
           ? {}
           : { pseudocodeAbsence: decompiled.value.pseudocodeAbsence }),
+        ...establishedPseudocodeFields(facts),
       },
       decompiled.value.pseudocodeAbsence,
     );
@@ -1197,6 +1207,7 @@ const observeOne = async (input: {
       identity: input.identity,
       limitations: caveats,
       pseudocode,
+      facts,
     }),
     "utf8",
   );
@@ -1208,6 +1219,7 @@ const observeOne = async (input: {
     body: body.fact,
     caveats,
     providerSource: observationSource,
+    facts,
   });
 };
 
@@ -1512,6 +1524,9 @@ const failureRecord = (
     readonly limitations?: readonly string[];
     readonly providerSource?: DecompileDirectoryFunctionRecord["provider_source"];
     readonly pseudocodeAbsence?: DecompileDirectoryFunctionRecord["pseudocode_absence"];
+    readonly language?: string;
+    readonly representation?: string;
+    readonly source?: string;
   } = {},
 ): DecompileDirectoryFunctionRecord => ({
   address: procedure.address,
@@ -1531,6 +1546,11 @@ const failureRecord = (
   ...(options.limitations === undefined || options.limitations.length === 0
     ? {}
     : { limitations: [...options.limitations] }),
+  ...establishedPseudocodeFields({
+    language: options.language ?? null,
+    representation: options.representation ?? null,
+    source: options.source ?? null,
+  }),
 });
 
 /** Why a successful pseudocode observation still produced no file. */
@@ -1572,14 +1592,28 @@ const unavailableBody = (reason: string): FunctionBody => ({
 const retainedObservation = (
   session: DecompileExport,
   address: string,
-): { body: FunctionBody; options: { limitations?: readonly string[] } } => {
+): {
+  body: FunctionBody;
+  options: {
+    limitations?: readonly string[];
+    language?: string;
+    representation?: string;
+    source?: string;
+  };
+} => {
   const record = session.record(address);
   return {
     body: record?.body ?? unavailableBody("not rewritten"),
-    options:
-      record?.limitations === undefined
+    options: {
+      ...(record?.limitations === undefined
         ? {}
-        : { limitations: record.limitations },
+        : { limitations: record.limitations }),
+      ...establishedPseudocodeFields({
+        language: record?.language ?? null,
+        representation: record?.representation ?? null,
+        source: record?.source ?? null,
+      }),
+    },
   };
 };
 
