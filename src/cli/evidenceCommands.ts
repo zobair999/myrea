@@ -2,18 +2,19 @@ import { withCommandCancellation } from "./commandCancellation.js";
 import { parseCliJsonInput } from "./cliJsonInput.js";
 import { analysisInputErrorFromIssues } from "../domain/inputIssueProjection.js";
 import { bundleComparisonInputSchema } from "../domain/bundleComparison.js";
+import { cliCommandFor, CLI_COMMANDS } from "../contracts/cliCommandNames.js";
 import { registerCliCommand } from "./commandRegistry.js";
 import type { CliInstance } from "./types.js";
 import { z } from "zod";
 
 import {
+  auditEvidenceBundleCommand,
   compareEvidenceBundlesCommand,
   exportEvidenceBundleCommand,
   importEvidenceBundleCommand,
 } from "../application/EvidenceBundleCommands.js";
 import { logCliCommand } from "../cliLogging.js";
 import type { Logger } from "pino";
-import { CLI_COMMANDS } from "../contracts/cliCommandNames.js";
 import type { JsonValue } from "../domain/jsonValue.js";
 import { projectAnalysisError } from "../domain/analysisErrorProjection.js";
 import type { AnalysisError } from "../domain/analysisErrorBase.js";
@@ -123,6 +124,28 @@ export const registerEvidenceCommands = (
           flags: { record_pairs: "--record_pairs" },
         },
       ],
+    },
+  );
+  const evidenceAuditCommand = cliCommandFor("audit_evidence_bundle");
+  registerCliCommand(
+    cli,
+    evidenceAuditCommand,
+    {
+      description:
+        "Audit one canonical Evidence bundle for leaked credentials, host identifiers, and local paths without printing matched values",
+      args: z.object({
+        path: localPathStringSchema.describe("Evidence bundle JSON path"),
+      }),
+      run: ({ args }) =>
+        withCommandCancellation((signal) =>
+          logCliCommand(logger, evidenceAuditCommand, async () => {
+            const audited = await auditEvidenceBundleCommand(args.path, signal);
+            return audited.ok ? audited.value : cliError(audited.error);
+          }),
+        ),
+    },
+    {
+      operations: [{ name: "audit_evidence_bundle", flags: {} }],
     },
   );
 };
